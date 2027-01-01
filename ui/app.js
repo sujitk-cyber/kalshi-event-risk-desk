@@ -17,6 +17,7 @@ const els = {
   healthText: document.getElementById("health-text"),
   refreshBtn: document.getElementById("refresh-btn"),
   refreshLimit: document.getElementById("refresh-limit"),
+  refreshLeague: document.getElementById("refresh-league"),
   autoRefresh: document.getElementById("auto-refresh"),
   liveText: document.getElementById("live-text"),
   tickerInput: document.getElementById("ticker-input"),
@@ -104,17 +105,44 @@ async function fetchHealth() {
   }
 }
 
+async function loadLeagues() {
+  try {
+    const res = await fetch("/leagues");
+    if (!res.ok) return;
+    const leagues = await res.json();
+    leagues.forEach((league) => {
+      const option = document.createElement("option");
+      option.value = league.league;
+      option.textContent = league.league.toUpperCase();
+      option.title = `${league.title} (${league.series_ticker})`;
+      els.refreshLeague.appendChild(option);
+    });
+  } catch (err) {
+    console.error(err);
+  }
+}
+
 async function refreshMarkets() {
   const limit = parseInt(els.refreshLimit.value || "100", 10);
+  const url = new URL("/markets/refresh", window.location.origin);
+  url.searchParams.set("limit", String(limit));
+  if (els.refreshLeague.value) {
+    url.searchParams.set("league", els.refreshLeague.value);
+  }
   els.refreshBtn.disabled = true;
   els.refreshBtn.textContent = "Refreshing…";
   try {
-    const res = await fetch(`/markets/refresh?limit=${limit}`, { method: "POST" });
+    const res = await fetch(url.toString(), { method: "POST" });
+    const body = await res.json().catch(() => null);
     if (!res.ok) {
-      showError("Refresh", `HTTP ${res.status}`);
+      showError("Refresh", (body && body.error) || `HTTP ${res.status}`);
       return;
     }
-    clearError("Refresh");
+    if (body && body.warnings && body.warnings.length) {
+      showError("Refresh warning", body.warnings.join("; "));
+    } else {
+      clearError("Refresh");
+    }
     state.lastRefresh = new Date();
     updateSystem();
     await loadAlerts();
@@ -302,14 +330,31 @@ function renderMarkets() {
   state.markets.forEach((market) => {
     const li = document.createElement("li");
     li.className = "market-item";
-    li.innerHTML = `
-      <div class="title">${market.ticker || "--"}</div>
-      <div class="sub">${market.event_ticker || market.category || ""}</div>
-      <div class="meta">
-        <span>${market.status || "--"}</span>
-        <span>${formatNumber(market.last_price, 2)}</span>
-      </div>
-    `;
+    li.title = market.ticker || "";
+
+    // Titles are free text from Kalshi, so build nodes with textContent.
+    const title = document.createElement("div");
+    title.className = "title";
+    title.textContent = market.title || market.ticker || "--";
+
+    const sub = document.createElement("div");
+    sub.className = "sub";
+    const eventLabel = [market.event_title, market.event_sub_title].filter(Boolean).join(" · ");
+    sub.textContent = eventLabel || market.event_ticker || market.category || "";
+
+    // Prices are in cents (0-100).
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const ticker = document.createElement("span");
+    ticker.textContent = market.ticker || "--";
+    const quote = document.createElement("span");
+    quote.textContent = `${formatNumber(market.yes_bid, 0)}/${formatNumber(market.yes_ask, 0)}¢ · last ${formatNumber(market.last_price, 0)}¢`;
+    meta.appendChild(ticker);
+    meta.appendChild(quote);
+
+    li.appendChild(title);
+    li.appendChild(sub);
+    li.appendChild(meta);
     li.addEventListener("click", () => {
       els.tickerInput.value = market.ticker || "";
       loadFeatures();
@@ -662,6 +707,7 @@ function updateLiveIndicator() {
 }
 
 function init() {
+  loadLeagues();
   fetchHealth();
   loadAlerts();
   loadMarkets();
