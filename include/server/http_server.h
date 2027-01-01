@@ -8,8 +8,18 @@
 #include <httplib.h>
 
 #include <memory>
+#include <string>
 
 namespace server {
+
+struct RefreshResult {
+  bool ok = false;
+  int http_status = 200;      // status to return to API callers
+  long upstream_status = 0;   // Kalshi HTTP status on failure (0 = no response)
+  std::string error;
+  int markets = 0;            // markets stored
+  int alerts = 0;             // alerts raised
+};
 
 class HttpServer {
  public:
@@ -19,7 +29,7 @@ class HttpServer {
              std::shared_ptr<analytics::AlertEngine> alerts);
 
   void Run(int port);
-  void RefreshMarkets(int limit);
+  RefreshResult RefreshMarkets(int limit);
 
  private:
   void RegisterRoutes();

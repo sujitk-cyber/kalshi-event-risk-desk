@@ -9,9 +9,10 @@
 namespace utils {
 
 struct HttpResponse {
-  long status = 0;
+  long status = 0;             // 0 when no HTTP response was received
   std::string body;
   std::map<std::string, std::string> headers;
+  std::string error;           // transport error (curl), empty on success
 };
 
 class HttpClient {

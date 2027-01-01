@@ -61,10 +61,14 @@ int main(int argc, char **argv) {
   store->Init();
 
   if (HasArg(argc, argv, "--once")) {
-    spdlog::info("Running one-time refresh");
+    spdlog::info("Running one-time refresh against {}", base_url);
     server::HttpServer server(client, store, features, alerts);
-    server.RefreshMarkets(limit);
+    const auto result = server.RefreshMarkets(limit);
     curl_global_cleanup();
+    if (!result.ok) {
+      spdlog::error("Refresh failed: {}", result.error);
+      return 1;
+    }
     return 0;
   }
 
@@ -73,7 +77,11 @@ int main(int argc, char **argv) {
   server::HttpServer server(client, store, features, alerts);
 
   if (utils::GetEnvBool("KALSHI_REFRESH_ON_START", true)) {
-    server.RefreshMarkets(limit);
+    const auto result = server.RefreshMarkets(limit);
+    if (!result.ok) {
+      // Keep serving stored data; the refresh can be retried via POST /markets/refresh.
+      spdlog::error("Startup refresh failed: {}", result.error);
+    }
   }
 
   server.Run(port);

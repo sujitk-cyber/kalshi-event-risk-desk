@@ -95,7 +95,8 @@ HttpResponse HttpClient::Execute(const std::string &url,
 
   const CURLcode code = curl_easy_perform(curl_);
   if (code != CURLE_OK) {
-    spdlog::error("HTTP {} {} failed: {}", method, url, curl_easy_strerror(code));
+    response.error = curl_easy_strerror(code);
+    spdlog::error("HTTP {} {} failed: {}", method, url, response.error);
   }
 
   curl_easy_getinfo(curl_, CURLINFO_RESPONSE_CODE, &response.status);
