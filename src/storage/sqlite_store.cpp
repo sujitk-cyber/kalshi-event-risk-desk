@@ -39,10 +39,20 @@ void SQLiteStore::Init() {
        "last_price REAL,"
        "volume REAL,"
        "updated_at TEXT,"
-       "raw_json TEXT"
+       "raw_json TEXT,"
+       "no_bid REAL,"
+       "no_ask REAL,"
+       "volume_24h REAL,"
+       "open_interest REAL,"
+       "series_ticker TEXT,"
+       "title TEXT,"
+       "yes_sub_title TEXT,"
+       "event_title TEXT,"
+       "event_sub_title TEXT"
        ");");
 
-  // Columns added after the initial schema; ALTER existing databases in place.
+  // Columns added after the initial schema: no-ops for new databases, ALTER
+  // databases created by older versions in place.
   EnsureColumn("markets", "no_bid", "REAL");
   EnsureColumn("markets", "no_ask", "REAL");
   EnsureColumn("markets", "volume_24h", "REAL");
