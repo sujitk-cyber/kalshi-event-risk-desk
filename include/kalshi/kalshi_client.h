@@ -27,11 +27,20 @@ struct ApiResult {
   nlohmann::json body = nlohmann::json::object();
 };
 
+// Query for GET /markets. Empty strings are omitted from the request.
+struct MarketQuery {
+  int limit = 100;            // page size; Kalshi allows 1-1000
+  std::string cursor;         // pagination cursor from the previous page
+  std::string series_ticker;  // one series (Kalshi ignores comma-separated lists)
+  std::string status;         // unopened | open | paused | closed | settled
+  std::string mve_filter;     // "exclude" drops multivariate (combo) markets
+};
+
 class KalshiClient {
  public:
   KalshiClient(KalshiClientConfig config, std::shared_ptr<utils::HttpClient> http);
 
-  ApiResult GetMarkets(int limit = 100, const std::string &cursor = "");
+  ApiResult GetMarkets(const MarketQuery &query);
   ApiResult GetMarket(const std::string &ticker);
   ApiResult GetEvents(int limit = 100, const std::string &cursor = "");
 

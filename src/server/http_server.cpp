@@ -1,8 +1,12 @@
 #include "server/http_server.h"
 
+#include "kalshi/leagues.h"
+
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstdlib>
 #include <fstream>
@@ -14,6 +18,7 @@ namespace {
 
 constexpr int kMaxKalshiPageLimit = 1000;  // Kalshi rejects /markets?limit > 1000
 constexpr int kMaxListLimit = 10000;       // cap for local list endpoints
+const char *const kExcludeMultivariate = "exclude";
 
 void SendJson(httplib::Response &res, int status, const nlohmann::json &body) {
   res.status = status;
@@ -53,7 +58,46 @@ int StatusForUpstreamFailure(long upstream_status) {
   return upstream_status == 400 ? 400 : 502;
 }
 
+// Collects every value of a query param (?league=nfl&league=nba); each value
+// may also be a comma-separated list, which ResolveSeries splits.
+std::vector<std::string> ParamValues(const httplib::Request &req, const char *name) {
+  std::vector<std::string> values;
+  const size_t count = req.get_param_value_count(name);
+  for (size_t i = 0; i < count; ++i) {
+    values.push_back(req.get_param_value(name, i));
+  }
+  return values;
+}
+
 }  // namespace
+
+bool BuildRefreshOptions(int limit,
+                         const std::vector<std::string> &leagues,
+                         const std::vector<std::string> &series,
+                         const std::string &status,
+                         RefreshOptions &out,
+                         std::string &error) {
+  if (limit < 1 || limit > kMaxRefreshLimit) {
+    error = "invalid limit " + std::to_string(limit) + ": expected an integer between 1 and " +
+            std::to_string(kMaxRefreshLimit);
+    return false;
+  }
+  out.limit = limit;
+
+  if (!kalshi::ResolveSeries(leagues, series, out.series, error)) {
+    return false;
+  }
+
+  // Kalshi validates the status value itself; an invalid one surfaces as a 400.
+  std::string normalized;
+  for (const unsigned char c : status) {
+    if (!std::isspace(c)) {
+      normalized.push_back(static_cast<char>(std::tolower(c)));
+    }
+  }
+  out.status = normalized == "all" ? "" : normalized;
+  return true;
+}
 
 HttpServer::HttpServer(std::shared_ptr<kalshi::KalshiClient> client,
                        std::shared_ptr<storage::SQLiteStore> store,
@@ -160,20 +204,46 @@ void HttpServer::RegisterRoutes() {
     res.set_content(out.dump(2), "application/json");
   });
 
+  server_.Get("/leagues", [](const httplib::Request &, httplib::Response &res) {
+    nlohmann::json out = nlohmann::json::array();
+    for (const auto &league : kalshi::Leagues()) {
+      out.push_back({{"league", league.name}, {"series_ticker", league.series_ticker}, {"title", league.title}});
+    }
+    SendJson(res, 200, out);
+  });
+
+  // POST /markets/refresh?limit=100&league=nfl,nba&series_ticker=KXNHLGAME&status=open
   server_.Post("/markets/refresh", [this](const httplib::Request &req, httplib::Response &res) {
     int limit = 0;
     std::string error;
-    if (!ParseIntParam(req, "limit", 100, 1, kMaxKalshiPageLimit, limit, error)) {
+    if (!ParseIntParam(req, "limit", 100, 1, kMaxRefreshLimit, limit, error)) {
+      return SendError(res, 400, error);
+    }
+    const std::string status = req.has_param("status") ? req.get_param_value("status") : "open";
+
+    RefreshOptions options;
+    if (!BuildRefreshOptions(limit, ParamValues(req, "league"), ParamValues(req, "series_ticker"), status,
+                             options, error)) {
       return SendError(res, 400, error);
     }
 
-    const RefreshResult result = RefreshMarkets(limit);
+    const RefreshResult result = RefreshMarkets(options);
     if (!result.ok) {
       return SendJson(res, result.http_status,
                       {{"status", "error"}, {"error", result.error}, {"upstream_status", result.upstream_status}});
     }
+
+    nlohmann::json per_series = nlohmann::json::array();
+    for (const auto &[series, count] : result.per_series) {
+      per_series.push_back({{"series_ticker", series}, {"markets", count}});
+    }
     SendJson(res, 200,
-             {{"status", "ok"}, {"limit", limit}, {"markets", result.markets}, {"alerts", result.alerts}});
+             {{"status", "ok"},
+              {"limit", options.limit},
+              {"market_status", options.status.empty() ? "all" : options.status},
+              {"series", per_series},
+              {"markets", result.markets},
+              {"alerts", result.alerts}});
   });
 
   server_.Get("/alerts", [this](const httplib::Request &req, httplib::Response &res) {
@@ -223,48 +293,102 @@ void HttpServer::RegisterRoutes() {
   });
 }
 
-RefreshResult HttpServer::RefreshMarkets(int limit) {
+bool HttpServer::FetchSeries(const std::string &series,
+                             const RefreshOptions &options,
+                             std::vector<nlohmann::json> &out,
+                             RefreshResult &result) {
+  const std::string label = series.empty() ? "all series" : "series " + series;
+  kalshi::MarketQuery query;
+  query.series_ticker = series;
+  query.status = options.status;
+  query.mve_filter = kExcludeMultivariate;
+
+  const size_t limit = static_cast<size_t>(options.limit);
+  while (out.size() < limit) {
+    query.limit = static_cast<int>(std::min(limit - out.size(), static_cast<size_t>(kMaxKalshiPageLimit)));
+    const kalshi::ApiResult response = client_->GetMarkets(query);
+    if (!response.ok) {
+      result.http_status = StatusForUpstreamFailure(response.http_status);
+      result.upstream_status = response.http_status;
+      result.error = label + ": " + response.error;
+      return false;
+    }
+
+    const auto markets = response.body.find("markets");
+    if (markets == response.body.end() || !markets->is_array()) {
+      result.http_status = 502;
+      result.upstream_status = response.http_status;
+      result.error = label + ": Kalshi /markets response has no 'markets' array";
+      spdlog::error("{}", result.error);
+      return false;
+    }
+    for (const auto &market : *markets) {
+      if (out.size() >= limit) {
+        break;
+      }
+      out.push_back(market);
+    }
+
+    const auto cursor = response.body.find("cursor");
+    query.cursor = (cursor != response.body.end() && cursor->is_string()) ? cursor->get<std::string>() : "";
+    if (markets->empty() || query.cursor.empty()) {
+      break;  // last page
+    }
+  }
+  return true;
+}
+
+RefreshResult HttpServer::RefreshMarkets(const RefreshOptions &options) {
   RefreshResult result;
 
-  const kalshi::ApiResult response = client_->GetMarkets(limit);
-  if (!response.ok) {
-    result.http_status = StatusForUpstreamFailure(response.http_status);
-    result.upstream_status = response.http_status;
-    result.error = response.error;
-    return result;
+  // An empty series ticker means "no series filter".
+  std::vector<std::string> targets = options.series;
+  if (targets.empty()) {
+    targets.emplace_back();
   }
 
-  const auto markets_it = response.body.find("markets");
-  if (markets_it == response.body.end() || !markets_it->is_array()) {
-    result.http_status = 502;
-    result.upstream_status = response.http_status;
-    result.error = "Kalshi /markets response has no 'markets' array";
-    spdlog::error("{}", result.error);
-    return result;
+  // Fetch everything first so an upstream failure part-way through leaves
+  // the store untouched.
+  std::vector<std::vector<nlohmann::json>> batches;
+  for (const auto &series : targets) {
+    std::vector<nlohmann::json> markets;
+    if (!FetchSeries(series, options, markets, result)) {
+      return result;
+    }
+    if (!series.empty()) {
+      result.per_series.emplace_back(series, static_cast<int>(markets.size()));
+    }
+    batches.push_back(std::move(markets));
   }
-  const nlohmann::json &markets = *markets_it;
 
-  for (const auto &market : markets) {
-    analytics::MarketSnapshot snapshot = features_->ParseMarketSnapshot(market);
-    if (snapshot.ticker.empty()) {
-      continue;
+  for (const auto &batch : batches) {
+    for (const auto &market : batch) {
+      analytics::MarketSnapshot snapshot = features_->ParseMarketSnapshot(market);
+      if (snapshot.ticker.empty()) {
+        continue;
+      }
+
+      store_->UpsertMarket(snapshot, market.dump());
+
+      analytics::FeatureRow feature = features_->ComputeFeatures(snapshot);
+      store_->InsertFeature(feature, market.dump());
+
+      const auto alerts = alerts_->Evaluate(feature);
+      for (const auto &alert : alerts) {
+        store_->InsertAlert(alert);
+      }
+      ++result.markets;
+      result.alerts += static_cast<int>(alerts.size());
     }
-
-    store_->UpsertMarket(snapshot, market.dump());
-
-    analytics::FeatureRow feature = features_->ComputeFeatures(snapshot);
-    store_->InsertFeature(feature, market.dump());
-
-    const auto alerts = alerts_->Evaluate(feature);
-    for (const auto &alert : alerts) {
-      store_->InsertAlert(alert);
-    }
-    ++result.markets;
-    result.alerts += static_cast<int>(alerts.size());
   }
 
   result.ok = true;
-  spdlog::info("Refresh stored {} markets, raised {} alerts", result.markets, result.alerts);
+  std::string series_list;
+  for (const auto &series : options.series) {
+    series_list += (series_list.empty() ? "" : ",") + series;
+  }
+  spdlog::info("Refresh (status={}, series=[{}]) stored {} markets, raised {} alerts",
+               options.status.empty() ? "all" : options.status, series_list, result.markets, result.alerts);
   return result;
 }
 

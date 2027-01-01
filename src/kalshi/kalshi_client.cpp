@@ -116,11 +116,19 @@ bool IsRetryable(long status) {
 KalshiClient::KalshiClient(KalshiClientConfig config, std::shared_ptr<utils::HttpClient> http)
     : config_(std::move(config)), http_(std::move(http)) {}
 
-ApiResult KalshiClient::GetMarkets(int limit, const std::string &cursor) {
+ApiResult KalshiClient::GetMarkets(const MarketQuery &query) {
   std::ostringstream path;
-  path << "/markets?limit=" << limit;
-  if (!cursor.empty()) {
-    path << "&cursor=" << UrlEncode(cursor);
+  path << "/markets?limit=" << query.limit;
+  const std::pair<const char *, const std::string *> params[] = {
+      {"cursor", &query.cursor},
+      {"series_ticker", &query.series_ticker},
+      {"status", &query.status},
+      {"mve_filter", &query.mve_filter},
+  };
+  for (const auto &[name, value] : params) {
+    if (!value->empty()) {
+      path << '&' << name << '=' << UrlEncode(*value);
+    }
   }
   return Fetch(path.str());
 }

@@ -6,11 +6,34 @@
 #include "storage/sqlite_store.h"
 
 #include <httplib.h>
+#include <nlohmann/json.hpp>
 
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace server {
+
+// Upper bound on markets fetched per series in one refresh (paginated in
+// pages of up to 1000, Kalshi's max page size).
+constexpr int kMaxRefreshLimit = 5000;
+
+struct RefreshOptions {
+  int limit = 100;                    // max markets per series (in total when series is empty)
+  std::vector<std::string> series;    // Kalshi series tickers; empty = no series filter
+  std::string status = "open";        // Kalshi market status filter; empty = any status
+};
+
+// Validates and normalizes refresh inputs shared by POST /markets/refresh and
+// the startup refresh env vars. leagues/series entries may be comma-separated.
+// status is lower-cased; "all" (or empty) disables the status filter.
+bool BuildRefreshOptions(int limit,
+                         const std::vector<std::string> &leagues,
+                         const std::vector<std::string> &series,
+                         const std::string &status,
+                         RefreshOptions &out,
+                         std::string &error);
 
 struct RefreshResult {
   bool ok = false;
@@ -19,6 +42,7 @@ struct RefreshResult {
   std::string error;
   int markets = 0;            // markets stored
   int alerts = 0;             // alerts raised
+  std::vector<std::pair<std::string, int>> per_series;  // markets fetched per series
 };
 
 class HttpServer {
@@ -29,10 +53,17 @@ class HttpServer {
              std::shared_ptr<analytics::AlertEngine> alerts);
 
   void Run(int port);
-  RefreshResult RefreshMarkets(int limit);
+
+  // Fetches every requested series (cursor-paginated, multivariate markets
+  // excluded) and only then stores them, so a failed refresh stores nothing.
+  RefreshResult RefreshMarkets(const RefreshOptions &options);
 
  private:
   void RegisterRoutes();
+  bool FetchSeries(const std::string &series,
+                   const RefreshOptions &options,
+                   std::vector<nlohmann::json> &out,
+                   RefreshResult &result);
 
   std::shared_ptr<kalshi::KalshiClient> client_;
   std::shared_ptr<storage::SQLiteStore> store_;
