@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -85,6 +86,9 @@ class HttpServer {
   std::shared_ptr<storage::SQLiteStore> store_;
   std::shared_ptr<analytics::FeatureEngine> features_;
   std::shared_ptr<analytics::AlertEngine> alerts_;
+  // Serializes refreshes: AlertEngine keeps unsynchronized per-ticker state,
+  // and overlapping refreshes would interleave their snapshots anyway.
+  std::mutex refresh_mutex_;
   httplib::Server server_;
 };
 

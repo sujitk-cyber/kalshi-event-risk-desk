@@ -409,6 +409,7 @@ void HttpServer::FetchEventMeta(const std::string &series,
 }
 
 RefreshResult HttpServer::RefreshMarkets(const RefreshOptions &options) {
+  std::lock_guard<std::mutex> lock(refresh_mutex_);
   RefreshResult result;
 
   // An empty series ticker means "no series filter".
