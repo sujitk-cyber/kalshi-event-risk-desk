@@ -467,7 +467,7 @@ RefreshResult HttpServer::RefreshMarkets(const RefreshOptions &options) {
       store_->UpsertMarket(snapshot, market.dump());
 
       analytics::FeatureRow feature = features_->ComputeFeatures(snapshot);
-      store_->InsertFeature(feature, market.dump());
+      store_->InsertFeature(feature);
 
       const auto alerts = alerts_->Evaluate(feature);
       for (const auto &alert : alerts) {

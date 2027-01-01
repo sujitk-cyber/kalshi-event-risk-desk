@@ -136,11 +136,13 @@ void SQLiteStore::UpsertMarket(const analytics::MarketSnapshot &snapshot, const 
   sqlite3_finalize(stmt);
 }
 
-void SQLiteStore::InsertFeature(const analytics::FeatureRow &feature, const std::string &raw_json) {
+// features.raw_json is left NULL: the payload is already on the markets row,
+// and copying it into every time-series row multiplied the database size.
+void SQLiteStore::InsertFeature(const analytics::FeatureRow &feature) {
   std::lock_guard<std::mutex> lock(mutex_);
   const char *sql =
-      "INSERT INTO features (ticker, ts, mid, spread, prob, volume, raw_json)"
-      " VALUES (?, ?, ?, ?, ?, ?, ?)";
+      "INSERT INTO features (ticker, ts, mid, spread, prob, volume)"
+      " VALUES (?, ?, ?, ?, ?, ?)";
 
   sqlite3_stmt *stmt = nullptr;
   if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
@@ -154,7 +156,6 @@ void SQLiteStore::InsertFeature(const analytics::FeatureRow &feature, const std:
   sqlite3_bind_double(stmt, 4, feature.spread);
   sqlite3_bind_double(stmt, 5, feature.prob);
   sqlite3_bind_double(stmt, 6, feature.volume);
-  sqlite3_bind_text(stmt, 7, raw_json.c_str(), -1, SQLITE_TRANSIENT);
 
   if (sqlite3_step(stmt) != SQLITE_DONE) {
     spdlog::error("Failed to insert feature");

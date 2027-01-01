@@ -17,8 +17,9 @@ class SQLiteStore {
 
   void Init();
 
+  // raw_json is the latest Kalshi payload for the market (kept on markets only).
   void UpsertMarket(const analytics::MarketSnapshot &snapshot, const std::string &raw_json);
-  void InsertFeature(const analytics::FeatureRow &feature, const std::string &raw_json);
+  void InsertFeature(const analytics::FeatureRow &feature);
   void InsertAlert(const analytics::Alert &alert);
 
   std::vector<analytics::Alert> RecentAlerts(int limit = 50) const;
