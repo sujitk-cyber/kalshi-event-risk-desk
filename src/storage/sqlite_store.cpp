@@ -6,6 +6,15 @@
 
 namespace storage {
 
+namespace {
+// sqlite3_column_text returns NULL for SQL NULL (e.g. columns added by a
+// migration on pre-existing rows); constructing std::string from it is UB.
+std::string ColumnText(sqlite3_stmt *stmt, int col) {
+  const unsigned char *text = sqlite3_column_text(stmt, col);
+  return text ? reinterpret_cast<const char *>(text) : "";
+}
+}  // namespace
+
 SQLiteStore::SQLiteStore(const std::string &path) : path_(path) {
   if (sqlite3_open(path_.c_str(), &db_) != SQLITE_OK) {
     throw std::runtime_error("Failed to open sqlite db");
@@ -33,6 +42,12 @@ void SQLiteStore::Init() {
        "raw_json TEXT"
        ");");
 
+  // Columns added after the initial schema; ALTER existing databases in place.
+  EnsureColumn("markets", "no_bid", "REAL");
+  EnsureColumn("markets", "no_ask", "REAL");
+  EnsureColumn("markets", "volume_24h", "REAL");
+  EnsureColumn("markets", "open_interest", "REAL");
+
   Exec("CREATE TABLE IF NOT EXISTS features ("
        "id INTEGER PRIMARY KEY AUTOINCREMENT,"
        "ticker TEXT,"
@@ -57,8 +72,9 @@ void SQLiteStore::Init() {
 void SQLiteStore::UpsertMarket(const analytics::MarketSnapshot &snapshot, const std::string &raw_json) {
   std::lock_guard<std::mutex> lock(mutex_);
   const char *sql =
-      "INSERT INTO markets (ticker, event_ticker, status, category, yes_bid, yes_ask, last_price, volume, updated_at, raw_json)"
-      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      "INSERT INTO markets (ticker, event_ticker, status, category, yes_bid, yes_ask, last_price, volume, updated_at,"
+      " raw_json, no_bid, no_ask, volume_24h, open_interest)"
+      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
       " ON CONFLICT(ticker) DO UPDATE SET"
       " event_ticker=excluded.event_ticker,"
       " status=excluded.status,"
@@ -68,7 +84,11 @@ void SQLiteStore::UpsertMarket(const analytics::MarketSnapshot &snapshot, const 
       " last_price=excluded.last_price,"
       " volume=excluded.volume,"
       " updated_at=excluded.updated_at,"
-      " raw_json=excluded.raw_json";
+      " raw_json=excluded.raw_json,"
+      " no_bid=excluded.no_bid,"
+      " no_ask=excluded.no_ask,"
+      " volume_24h=excluded.volume_24h,"
+      " open_interest=excluded.open_interest";
 
   sqlite3_stmt *stmt = nullptr;
   if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
@@ -86,9 +106,13 @@ void SQLiteStore::UpsertMarket(const analytics::MarketSnapshot &snapshot, const 
   sqlite3_bind_double(stmt, 8, snapshot.volume);
   sqlite3_bind_text(stmt, 9, snapshot.updated_at.c_str(), -1, SQLITE_TRANSIENT);
   sqlite3_bind_text(stmt, 10, raw_json.c_str(), -1, SQLITE_TRANSIENT);
+  sqlite3_bind_double(stmt, 11, snapshot.no_bid);
+  sqlite3_bind_double(stmt, 12, snapshot.no_ask);
+  sqlite3_bind_double(stmt, 13, snapshot.volume_24h);
+  sqlite3_bind_double(stmt, 14, snapshot.open_interest);
 
   if (sqlite3_step(stmt) != SQLITE_DONE) {
-    spdlog::error("Failed to upsert market");
+    spdlog::error("Failed to upsert market: {}", sqlite3_errmsg(db_));
   }
 
   sqlite3_finalize(stmt);
@@ -161,11 +185,11 @@ std::vector<analytics::Alert> SQLiteStore::RecentAlerts(int limit) const {
 
   while (sqlite3_step(stmt) == SQLITE_ROW) {
     analytics::Alert alert;
-    alert.ticker = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
-    alert.ts = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
-    alert.type = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
+    alert.ticker = ColumnText(stmt, 0);
+    alert.ts = ColumnText(stmt, 1);
+    alert.type = ColumnText(stmt, 2);
     alert.score = sqlite3_column_double(stmt, 3);
-    alert.details = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 4));
+    alert.details = ColumnText(stmt, 4);
     results.push_back(alert);
   }
 
@@ -190,8 +214,8 @@ std::vector<analytics::FeatureRow> SQLiteStore::LatestFeatures(const std::string
 
   while (sqlite3_step(stmt) == SQLITE_ROW) {
     analytics::FeatureRow feature;
-    feature.ticker = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
-    feature.ts = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
+    feature.ticker = ColumnText(stmt, 0);
+    feature.ts = ColumnText(stmt, 1);
     feature.mid = sqlite3_column_double(stmt, 2);
     feature.spread = sqlite3_column_double(stmt, 3);
     feature.prob = sqlite3_column_double(stmt, 4);
@@ -207,7 +231,8 @@ std::vector<analytics::MarketSnapshot> SQLiteStore::ListMarkets(int limit, const
   std::lock_guard<std::mutex> lock(mutex_);
   std::vector<analytics::MarketSnapshot> results;
   std::string sql =
-      "SELECT ticker, event_ticker, status, category, yes_bid, yes_ask, last_price, volume, updated_at "
+      "SELECT ticker, event_ticker, status, category, yes_bid, yes_ask, last_price, volume, updated_at,"
+      " no_bid, no_ask, volume_24h, open_interest "
       "FROM markets";
   bool has_search = !search.empty();
   if (has_search) {
@@ -233,15 +258,19 @@ std::vector<analytics::MarketSnapshot> SQLiteStore::ListMarkets(int limit, const
 
   while (sqlite3_step(stmt) == SQLITE_ROW) {
     analytics::MarketSnapshot snapshot;
-    snapshot.ticker = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
-    snapshot.event_ticker = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
-    snapshot.status = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
-    snapshot.category = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 3));
+    snapshot.ticker = ColumnText(stmt, 0);
+    snapshot.event_ticker = ColumnText(stmt, 1);
+    snapshot.status = ColumnText(stmt, 2);
+    snapshot.category = ColumnText(stmt, 3);
     snapshot.yes_bid = sqlite3_column_double(stmt, 4);
     snapshot.yes_ask = sqlite3_column_double(stmt, 5);
     snapshot.last_price = sqlite3_column_double(stmt, 6);
     snapshot.volume = sqlite3_column_double(stmt, 7);
-    snapshot.updated_at = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 8));
+    snapshot.updated_at = ColumnText(stmt, 8);
+    snapshot.no_bid = sqlite3_column_double(stmt, 9);
+    snapshot.no_ask = sqlite3_column_double(stmt, 10);
+    snapshot.volume_24h = sqlite3_column_double(stmt, 11);
+    snapshot.open_interest = sqlite3_column_double(stmt, 12);
     results.push_back(snapshot);
   }
 
@@ -292,6 +321,28 @@ std::vector<analytics::EventSummary> SQLiteStore::ListEvents(int limit, const st
 
   sqlite3_finalize(stmt);
   return results;
+}
+
+void SQLiteStore::EnsureColumn(const std::string &table, const std::string &column, const std::string &type) {
+  bool exists = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::string pragma = "PRAGMA table_info(" + table + ")";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, pragma.c_str(), -1, &stmt, nullptr) == SQLITE_OK) {
+      while (sqlite3_step(stmt) == SQLITE_ROW) {
+        if (ColumnText(stmt, 1) == column) {
+          exists = true;
+          break;
+        }
+      }
+    }
+    sqlite3_finalize(stmt);
+  }
+  if (!exists) {
+    spdlog::info("Migrating sqlite schema: adding {}.{}", table, column);
+    Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + type);
+  }
 }
 
 void SQLiteStore::Exec(const std::string &sql) const {

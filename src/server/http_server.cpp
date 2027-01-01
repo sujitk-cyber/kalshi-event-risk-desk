@@ -75,8 +75,12 @@ void HttpServer::RegisterRoutes() {
           {"category", market.category},
           {"yes_bid", market.yes_bid},
           {"yes_ask", market.yes_ask},
+          {"no_bid", market.no_bid},
+          {"no_ask", market.no_ask},
           {"last_price", market.last_price},
           {"volume", market.volume},
+          {"volume_24h", market.volume_24h},
+          {"open_interest", market.open_interest},
           {"updated_at", market.updated_at},
       });
     }
