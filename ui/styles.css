@@ -133,6 +133,15 @@ body {
   font-size: 0.85rem;
 }
 
+.refresh-meta select {
+  max-width: 150px;
+  padding: 6px 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 8px;
+}
+
 .refresh-meta input {
   width: 80px;
   padding: 6px 8px;
@@ -233,6 +242,11 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+}
+
+/* display:flex above would otherwise override the hidden attribute. */
+.error-banner[hidden] {
+  display: none;
 }
 
 .error-title {

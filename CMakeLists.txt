@@ -77,6 +77,7 @@ add_executable(kalshi_risk_desk
   src/server/http_server.cpp
   src/kalshi/kalshi_client.cpp
   src/kalshi/kalshi_signer.cpp
+  src/kalshi/leagues.cpp
   src/utils/http_client.cpp
   src/utils/env.cpp
   src/utils/base64.cpp

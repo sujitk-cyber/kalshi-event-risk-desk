@@ -65,6 +65,8 @@ HttpResponse HttpClient::Execute(const std::string &url,
                                  const std::string &method,
                                  const std::string &body,
                                  const std::map<std::string, std::string> &headers) {
+  std::lock_guard<std::mutex> lock(mutex_);
+
   HttpResponse response;
   std::string response_body;
   std::map<std::string, std::string> response_headers;
@@ -95,7 +97,8 @@ HttpResponse HttpClient::Execute(const std::string &url,
 
   const CURLcode code = curl_easy_perform(curl_);
   if (code != CURLE_OK) {
-    spdlog::error("HTTP {} {} failed: {}", method, url, curl_easy_strerror(code));
+    response.error = curl_easy_strerror(code);
+    spdlog::error("HTTP {} {} failed: {}", method, url, response.error);
   }
 
   curl_easy_getinfo(curl_, CURLINFO_RESPONSE_CODE, &response.status);

@@ -22,7 +22,7 @@ std::vector<Alert> AlertEngine::Evaluate(const FeatureRow &feature) {
       alert.type = "price_jump";
       alert.score = jump;
       std::ostringstream detail;
-      detail << "mid moved from " << prev.mid << " to " << feature.mid;
+      detail << "mid moved from " << prev.mid << "c to " << feature.mid << "c";
       alert.details = detail.str();
       alerts.push_back(alert);
     }
@@ -33,7 +33,9 @@ std::vector<Alert> AlertEngine::Evaluate(const FeatureRow &feature) {
       alert.ts = feature.ts;
       alert.type = "wide_spread";
       alert.score = feature.spread;
-      alert.details = "spread exceeded 10";
+      std::ostringstream detail;
+      detail << "spread " << feature.spread << "c >= threshold " << spread_threshold_ << "c";
+      alert.details = detail.str();
       alerts.push_back(alert);
     }
   }
