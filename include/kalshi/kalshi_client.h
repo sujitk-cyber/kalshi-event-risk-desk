@@ -36,13 +36,21 @@ struct MarketQuery {
   std::string mve_filter;     // "exclude" drops multivariate (combo) markets
 };
 
+// Query for GET /events. Empty strings are omitted from the request.
+struct EventQuery {
+  int limit = 200;            // page size; Kalshi allows 1-200
+  std::string cursor;
+  std::string series_ticker;
+  std::string status;         // open | closed | settled
+};
+
 class KalshiClient {
  public:
   KalshiClient(KalshiClientConfig config, std::shared_ptr<utils::HttpClient> http);
 
   ApiResult GetMarkets(const MarketQuery &query);
   ApiResult GetMarket(const std::string &ticker);
-  ApiResult GetEvents(int limit = 100, const std::string &cursor = "");
+  ApiResult GetEvents(const EventQuery &query);
 
   // Requires auth
   ApiResult GetPortfolio();

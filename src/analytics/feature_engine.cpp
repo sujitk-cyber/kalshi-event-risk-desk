@@ -92,7 +92,13 @@ MarketSnapshot FeatureEngine::ParseMarketSnapshot(const nlohmann::json &market) 
   snapshot.ticker = GetString(market, "ticker");
   snapshot.event_ticker = GetString(market, "event_ticker");
   snapshot.status = GetString(market, "status");
+  snapshot.series_ticker = GetString(market, "series_ticker");
   snapshot.category = GetString(market, "category");
+  snapshot.title = GetString(market, "title");
+  snapshot.yes_sub_title = GetString(market, "yes_sub_title");
+  if (snapshot.yes_sub_title.empty()) {
+    snapshot.yes_sub_title = GetString(market, "subtitle");  // legacy field
+  }
   snapshot.yes_bid = GetPriceCents(market, "yes_bid_dollars", "yes_bid");
   snapshot.yes_ask = GetPriceCents(market, "yes_ask_dollars", "yes_ask");
   snapshot.no_bid = GetPriceCents(market, "no_bid_dollars", "no_bid");

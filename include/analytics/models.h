@@ -15,8 +15,13 @@ namespace analytics {
 struct MarketSnapshot {
   std::string ticker;
   std::string event_ticker;
+  std::string series_ticker;
   std::string status;
-  std::string category;
+  std::string category;         // from the parent event (markets no longer carry it)
+  std::string title;            // e.g. "New England wins"
+  std::string yes_sub_title;    // e.g. "New England"
+  std::string event_title;      // e.g. "Denver vs New England"
+  std::string event_sub_title;  // e.g. "DEN vs NE (Jan 3)"
   double yes_bid = 0.0;
   double yes_ask = 0.0;
   double no_bid = 0.0;
@@ -48,6 +53,9 @@ struct Alert {
 
 struct EventSummary {
   std::string event_ticker;
+  std::string series_ticker;
+  std::string title;
+  std::string sub_title;
   std::string category;
   int market_count = 0;
   double total_volume = 0.0;

@@ -10,6 +10,7 @@
 
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -43,6 +44,16 @@ struct RefreshResult {
   int markets = 0;            // markets stored
   int alerts = 0;             // alerts raised
   std::vector<std::pair<std::string, int>> per_series;  // markets fetched per series
+  std::vector<std::string> warnings;  // non-fatal issues (e.g. event metadata unavailable)
+};
+
+// Event-level metadata attached to markets (titles and category live on the
+// event, not the market, in Kalshi's current API).
+struct EventMeta {
+  std::string series_ticker;
+  std::string title;
+  std::string sub_title;
+  std::string category;
 };
 
 class HttpServer {
@@ -64,6 +75,11 @@ class HttpServer {
                    const RefreshOptions &options,
                    std::vector<nlohmann::json> &out,
                    RefreshResult &result);
+  void FetchEventMeta(const std::string &series,
+                      const std::string &market_status,
+                      const std::vector<nlohmann::json> &markets,
+                      std::unordered_map<std::string, EventMeta> &out,
+                      RefreshResult &result);
 
   std::shared_ptr<kalshi::KalshiClient> client_;
   std::shared_ptr<storage::SQLiteStore> store_;

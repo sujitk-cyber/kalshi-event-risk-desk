@@ -11,14 +11,22 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <unordered_set>
 
 namespace server {
 
 namespace {
 
 constexpr int kMaxKalshiPageLimit = 1000;  // Kalshi rejects /markets?limit > 1000
+constexpr int kEventsPageLimit = 200;      // Kalshi rejects /events?limit > 200
+constexpr int kMaxEventPages = 25;         // >= kMaxRefreshLimit events per series
 constexpr int kMaxListLimit = 10000;       // cap for local list endpoints
 const char *const kExcludeMultivariate = "exclude";
+
+std::string JsonString(const nlohmann::json &obj, const char *key) {
+  const auto it = obj.find(key);
+  return (it != obj.end() && it->is_string()) ? it->get<std::string>() : "";
+}
 
 void SendJson(httplib::Response &res, int status, const nlohmann::json &body) {
   res.status = status;
@@ -163,6 +171,11 @@ void HttpServer::RegisterRoutes() {
       out.push_back({
           {"ticker", market.ticker},
           {"event_ticker", market.event_ticker},
+          {"series_ticker", market.series_ticker},
+          {"title", market.title},
+          {"yes_sub_title", market.yes_sub_title},
+          {"event_title", market.event_title},
+          {"event_sub_title", market.event_sub_title},
           {"status", market.status},
           {"category", market.category},
           {"yes_bid", market.yes_bid},
@@ -195,6 +208,9 @@ void HttpServer::RegisterRoutes() {
     for (const auto &event : events) {
       out.push_back({
           {"event_ticker", event.event_ticker},
+          {"series_ticker", event.series_ticker},
+          {"title", event.title},
+          {"sub_title", event.sub_title},
           {"category", event.category},
           {"market_count", event.market_count},
           {"total_volume", event.total_volume},
@@ -243,7 +259,8 @@ void HttpServer::RegisterRoutes() {
               {"market_status", options.status.empty() ? "all" : options.status},
               {"series", per_series},
               {"markets", result.markets},
-              {"alerts", result.alerts}});
+              {"alerts", result.alerts},
+              {"warnings", result.warnings}});
   });
 
   server_.Get("/alerts", [this](const httplib::Request &req, httplib::Response &res) {
@@ -338,6 +355,59 @@ bool HttpServer::FetchSeries(const std::string &series,
   return true;
 }
 
+// Fetches title/sub_title/category for the events referenced by a series'
+// markets. Best effort: failures become warnings, and markets are still stored.
+void HttpServer::FetchEventMeta(const std::string &series,
+                                const std::string &market_status,
+                                const std::vector<nlohmann::json> &markets,
+                                std::unordered_map<std::string, EventMeta> &out,
+                                RefreshResult &result) {
+  std::unordered_set<std::string> missing;
+  for (const auto &market : markets) {
+    const std::string event_ticker = JsonString(market, "event_ticker");
+    if (!event_ticker.empty() && out.find(event_ticker) == out.end()) {
+      missing.insert(event_ticker);
+    }
+  }
+
+  kalshi::EventQuery query;
+  query.limit = kEventsPageLimit;
+  query.series_ticker = series;
+  // /events accepts fewer status values than /markets; forward only shared ones.
+  if (market_status == "open" || market_status == "closed" || market_status == "settled") {
+    query.status = market_status;
+  }
+
+  for (int page = 0; page < kMaxEventPages && !missing.empty(); ++page) {
+    const kalshi::ApiResult response = client_->GetEvents(query);
+    if (!response.ok) {
+      result.warnings.push_back("series " + series + ": event metadata unavailable: " + response.error);
+      return;
+    }
+    const auto events = response.body.find("events");
+    if (events == response.body.end() || !events->is_array()) {
+      result.warnings.push_back("series " + series + ": Kalshi /events response has no 'events' array");
+      return;
+    }
+    for (const auto &event : *events) {
+      const std::string event_ticker = JsonString(event, "event_ticker");
+      if (missing.erase(event_ticker) > 0) {
+        out[event_ticker] = EventMeta{JsonString(event, "series_ticker"), JsonString(event, "title"),
+                                      JsonString(event, "sub_title"), JsonString(event, "category")};
+      }
+    }
+    query.cursor = JsonString(response.body, "cursor");
+    if (events->empty() || query.cursor.empty()) {
+      break;
+    }
+  }
+
+  if (!missing.empty()) {
+    result.warnings.push_back("series " + series + ": no event metadata found for " +
+                              std::to_string(missing.size()) + " event(s)");
+  }
+}
+
 RefreshResult HttpServer::RefreshMarkets(const RefreshOptions &options) {
   RefreshResult result;
 
@@ -349,7 +419,7 @@ RefreshResult HttpServer::RefreshMarkets(const RefreshOptions &options) {
 
   // Fetch everything first so an upstream failure part-way through leaves
   // the store untouched.
-  std::vector<std::vector<nlohmann::json>> batches;
+  std::vector<std::pair<std::string, std::vector<nlohmann::json>>> batches;
   for (const auto &series : targets) {
     std::vector<nlohmann::json> markets;
     if (!FetchSeries(series, options, markets, result)) {
@@ -358,14 +428,40 @@ RefreshResult HttpServer::RefreshMarkets(const RefreshOptions &options) {
     if (!series.empty()) {
       result.per_series.emplace_back(series, static_cast<int>(markets.size()));
     }
-    batches.push_back(std::move(markets));
+    batches.emplace_back(series, std::move(markets));
   }
 
-  for (const auto &batch : batches) {
+  // Event titles/categories can only be looked up per series; an unfiltered
+  // refresh spans too many events to enrich cheaply.
+  std::unordered_map<std::string, EventMeta> events;
+  for (const auto &[series, markets] : batches) {
+    if (!series.empty() && !markets.empty()) {
+      FetchEventMeta(series, options.status, markets, events, result);
+    }
+  }
+  for (const auto &warning : result.warnings) {
+    spdlog::warn("Refresh: {}", warning);
+  }
+
+  for (const auto &[series, batch] : batches) {
     for (const auto &market : batch) {
       analytics::MarketSnapshot snapshot = features_->ParseMarketSnapshot(market);
       if (snapshot.ticker.empty()) {
         continue;
+      }
+      if (snapshot.series_ticker.empty()) {
+        snapshot.series_ticker = series;
+      }
+      const auto meta = events.find(snapshot.event_ticker);
+      if (meta != events.end()) {
+        if (!meta->second.series_ticker.empty()) {
+          snapshot.series_ticker = meta->second.series_ticker;
+        }
+        if (!meta->second.category.empty()) {
+          snapshot.category = meta->second.category;
+        }
+        snapshot.event_title = meta->second.title;
+        snapshot.event_sub_title = meta->second.sub_title;
       }
 
       store_->UpsertMarket(snapshot, market.dump());

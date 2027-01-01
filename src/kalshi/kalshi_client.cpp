@@ -4,9 +4,11 @@
 #include "utils/base64.h"
 
 #include <chrono>
+#include <initializer_list>
 #include <iomanip>
 #include <sstream>
 #include <thread>
+#include <utility>
 
 #include <spdlog/spdlog.h>
 
@@ -33,6 +35,19 @@ std::string UrlEncode(const std::string &value) {
     }
   }
   return out.str();
+}
+
+// "<base>?limit=N&k=v..." with empty values omitted and values URL-encoded.
+std::string BuildQueryPath(const std::string &base, int limit,
+                           std::initializer_list<std::pair<const char *, std::string>> params) {
+  std::ostringstream path;
+  path << base << "?limit=" << limit;
+  for (const auto &[name, value] : params) {
+    if (!value.empty()) {
+      path << '&' << name << '=' << UrlEncode(value);
+    }
+  }
+  return path.str();
 }
 
 std::string StringField(const nlohmann::json &obj, const char *key) {
@@ -117,33 +132,22 @@ KalshiClient::KalshiClient(KalshiClientConfig config, std::shared_ptr<utils::Htt
     : config_(std::move(config)), http_(std::move(http)) {}
 
 ApiResult KalshiClient::GetMarkets(const MarketQuery &query) {
-  std::ostringstream path;
-  path << "/markets?limit=" << query.limit;
-  const std::pair<const char *, const std::string *> params[] = {
-      {"cursor", &query.cursor},
-      {"series_ticker", &query.series_ticker},
-      {"status", &query.status},
-      {"mve_filter", &query.mve_filter},
-  };
-  for (const auto &[name, value] : params) {
-    if (!value->empty()) {
-      path << '&' << name << '=' << UrlEncode(*value);
-    }
-  }
-  return Fetch(path.str());
+  return Fetch(BuildQueryPath("/markets", query.limit,
+                              {{"cursor", query.cursor},
+                               {"series_ticker", query.series_ticker},
+                               {"status", query.status},
+                               {"mve_filter", query.mve_filter}}));
 }
 
 ApiResult KalshiClient::GetMarket(const std::string &ticker) {
   return Fetch("/markets/" + UrlEncode(ticker));
 }
 
-ApiResult KalshiClient::GetEvents(int limit, const std::string &cursor) {
-  std::ostringstream path;
-  path << "/events?limit=" << limit;
-  if (!cursor.empty()) {
-    path << "&cursor=" << UrlEncode(cursor);
-  }
-  return Fetch(path.str());
+ApiResult KalshiClient::GetEvents(const EventQuery &query) {
+  return Fetch(BuildQueryPath("/events", query.limit,
+                              {{"cursor", query.cursor},
+                               {"series_ticker", query.series_ticker},
+                               {"status", query.status}}));
 }
 
 ApiResult KalshiClient::GetPortfolio() {
